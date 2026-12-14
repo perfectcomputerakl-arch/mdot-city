@@ -323,6 +323,7 @@ export async function onRequest(context) {
     }, 404);
 
   } catch (error) {
+    console.error("M-DOT CITY REGISTRATION ERROR:", error);
 
     const message = String(error?.message || "");
 

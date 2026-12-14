@@ -24,7 +24,7 @@ async function hashPassword(password) {
     {
       name: "PBKDF2",
       salt,
-      iterations: 120000,
+      iterations: 100000,
       hash: "SHA-256"
     },
     key,
@@ -34,7 +34,7 @@ async function hashPassword(password) {
   const encode = (bytes) =>
     btoa(String.fromCharCode(...new Uint8Array(bytes)));
 
-  return `120000:${encode(salt)}:${encode(hash)}`;
+  return `100000:${encode(salt)}:${encode(hash)}`;
 }
 
 export async function onRequest(context) {

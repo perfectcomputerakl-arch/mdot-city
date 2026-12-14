@@ -21,3 +21,4 @@ This is a UI starter only. Shop cards and interactions use sample/demo data. No 
 7. Deploy.
 
 Next development stage: database + customer PIN/location + retailer registration and secure admin approval.
+M-DOT CITY deployment update

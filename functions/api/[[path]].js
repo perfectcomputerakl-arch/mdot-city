@@ -8,20 +8,19 @@ const json = (data, status = 200) => {
   });
 };
 
-const encoder = new TextEncoder();
-
-const hashPassword = async (password) => {
+// Password hashing
+async function hashPassword(password) {
   const salt = crypto.getRandomValues(new Uint8Array(16));
 
   const key = await crypto.subtle.importKey(
     "raw",
-    encoder.encode(password),
+    new TextEncoder().encode(password),
     "PBKDF2",
     false,
     ["deriveBits"]
   );
 
-  const bits = await crypto.subtle.deriveBits(
+  const hash = await crypto.subtle.deriveBits(
     {
       name: "PBKDF2",
       salt,
@@ -32,11 +31,11 @@ const hashPassword = async (password) => {
     256
   );
 
-  const toBase64 = (bytes) =>
+  const encode = (bytes) =>
     btoa(String.fromCharCode(...new Uint8Array(bytes)));
 
-  return `pbkdf2$120000$${toBase64(salt)}$${toBase64(bits)}`;
-};
+  return `120000:${encode(salt)}:${encode(hash)}`;
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -46,7 +45,7 @@ export async function onRequest(context) {
 
   try {
 
-    // BACKEND HEALTH CHECK
+    // 1. HEALTH CHECK
     if (method === "GET" && path === "/api/health") {
       const result = await env.DB.prepare(
         "SELECT 1 AS connected"
@@ -61,11 +60,14 @@ export async function onRequest(context) {
       });
     }
 
-    // GET CATEGORIES
+    // 2. CATEGORIES
     if (method === "GET" && path === "/api/categories") {
-      const result = await env.DB.prepare(
-        "SELECT id, name FROM categories WHERE status = 'active' ORDER BY name"
-      ).all();
+      const result = await env.DB.prepare(`
+        SELECT id, name
+        FROM categories
+        WHERE status = 'active'
+        ORDER BY name
+      `).all();
 
       return json({
         success: true,
@@ -73,7 +75,7 @@ export async function onRequest(context) {
       });
     }
 
-    // SEARCH PRODUCTS
+    // 3. PRODUCT SEARCH
     if (method === "GET" && path === "/api/products") {
       const search = url.searchParams.get("q") || "";
 
@@ -105,7 +107,7 @@ export async function onRequest(context) {
       });
     }
 
-    // CUSTOMER / RETAILER REGISTRATION
+    // 4. CUSTOMER / RETAILER REGISTRATION
     if (
       method === "POST" &&
       (
@@ -113,83 +115,114 @@ export async function onRequest(context) {
         path === "/api/register/retailer"
       )
     ) {
-      const role = path.endsWith("/customer")
-        ? "customer"
-        : "retailer";
 
-      const data = await request.json();
+      if (
+        Number(request.headers.get("content-length") || 0) > 16000
+      ) {
+        return json({
+          success: false,
+          message: "Request too large"
+        }, 413);
+      }
+
+      let data;
+
+      try {
+        data = await request.json();
+      } catch {
+        return json({
+          success: false,
+          message: "Invalid JSON data"
+        }, 400);
+      }
+
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        return json({
+          success: false,
+          message: "Invalid registration data"
+        }, 400);
+      }
 
       const name = String(data.name || "").trim();
       const email = String(data.email || "").trim().toLowerCase();
-      const phone = String(data.phone || "").trim();
+      const phone = String(data.phone || "").replace(/\D/g, "");
       const password = String(data.password || "");
 
-      if (!name || !email || !phone || !password) {
+      const isRetailer = path === "/api/register/retailer";
+
+      // Basic validation
+      if (
+        !name ||
+        name.length > 100 ||
+        (!email && !phone) ||
+        password.length < 8 ||
+        password.length > 128
+      ) {
         return json({
           success: false,
-          message: "All required fields must be filled"
+          message: "Name, email or phone, and password of 8-128 characters are required"
         }, 400);
       }
 
-      if (name.length > 100) {
-        return json({
-          success: false,
-          message: "Name is too long"
-        }, 400);
-      }
-
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (
+        email &&
+        (
+          email.length > 150 ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+        )
+      ) {
         return json({
           success: false,
           message: "Invalid email address"
         }, 400);
       }
 
-      if (!/^\+?[0-9]{10,15}$/.test(phone)) {
+      if (phone && !/^\d{10,15}$/.test(phone)) {
         return json({
           success: false,
           message: "Invalid phone number"
         }, 400);
       }
 
-      if (password.length < 8 || password.length > 128) {
-        return json({
-          success: false,
-          message: "Password must be 8 to 128 characters"
-        }, 400);
-      }
+      // Retailer details
+      const shopName = String(data.shop_name || "").trim();
+      const address = String(data.address || "").trim();
+      const pincode = String(data.pincode || "").trim();
+      const city = String(data.city || "Akola").trim();
+      const state = String(data.state || "Maharashtra").trim();
 
-      // RETAILER DETAILS
-      let shopName = "";
-      let address = "";
-      let pincode = "";
-
-      if (role === "retailer") {
-        shopName = String(data.shop_name || "").trim();
-        address = String(data.address || "").trim();
-        pincode = String(data.pincode || "").trim();
-
-        if (!shopName || !address || !/^[0-9]{6}$/.test(pincode)) {
+      if (isRetailer) {
+        if (
+          !shopName ||
+          shopName.length > 150 ||
+          !address ||
+          address.length > 500 ||
+          !/^\d{6}$/.test(pincode) ||
+          city.length > 100 ||
+          state.length > 100
+        ) {
           return json({
             success: false,
-            message: "Shop name, address and valid PIN code are required"
-          }, 400);
-        }
-
-        if (shopName.length > 150 || address.length > 500) {
-          return json({
-            success: false,
-            message: "Shop details are too long"
+            message: "Valid shop name, address, city, state and 6-digit pincode are required"
           }, 400);
         }
       }
 
-      // CHECK DUPLICATE EMAIL / PHONE
+      // Check duplicate email / phone
       const existing = await env.DB.prepare(`
-        SELECT id FROM users
-        WHERE email = ? OR phone = ?
+        SELECT id
+        FROM users
+        WHERE
+          (? IS NOT NULL AND email = ?)
+          OR
+          (? IS NOT NULL AND phone = ?)
         LIMIT 1
-      `).bind(email, phone).first();
+      `).bind(
+        email || null,
+        email || null,
+        phone || null,
+        phone || null
+      ).first();
 
       if (existing) {
         return json({
@@ -198,30 +231,39 @@ export async function onRequest(context) {
         }, 409);
       }
 
-      // SECURE PASSWORD HASH
+      // Hash password
       const passwordHash = await hashPassword(password);
 
-      // CREATE USER
-      const userResult = await env.DB.prepare(`
-        INSERT INTO users
-        (name, email, phone, password_hash, role, status)
-        VALUES (?, ?, ?, ?, ?, 'active')
-      `).bind(
-        name,
-        email,
-        phone,
-        passwordHash,
-        role
-      ).run();
+      const role = isRetailer ? "retailer" : "customer";
+      const status = isRetailer ? "pending" : "active";
 
-      const userId = userResult.meta.last_row_id;
+      // First create user
+      const statements = [
+        env.DB.prepare(`
+          INSERT INTO users (
+            name,
+            email,
+            phone,
+            password_hash,
+            role,
+            status
+          )
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).bind(
+          name,
+          email || null,
+          phone || null,
+          passwordHash,
+          role,
+          status
+        )
+      ];
 
-      // CREATE RETAILER SHOP
-      if (role === "retailer") {
-        try {
-          await env.DB.prepare(`
-            INSERT INTO shops
-            (
+      // Then create retailer shop
+      if (isRetailer) {
+        statements.push(
+          env.DB.prepare(`
+            INSERT INTO shops (
               owner_user_id,
               shop_name,
               address,
@@ -231,43 +273,50 @@ export async function onRequest(context) {
               phone,
               approval_status
             )
-            VALUES (?, ?, ?, 'Akola', 'Maharashtra', ?, ?, 'pending')
+            SELECT
+              id,
+              ?,
+              ?,
+              ?,
+              ?,
+              ?,
+              ?,
+              'pending'
+            FROM users
+            WHERE
+              (? IS NOT NULL AND email = ?)
+              OR
+              (? IS NOT NULL AND phone = ?)
+            LIMIT 1
           `).bind(
-            userId,
             shopName,
             address,
+            city,
+            state,
             pincode,
-            phone
-          ).run();
-
-        } catch (error) {
-          await env.DB.prepare(
-            "DELETE FROM users WHERE id = ?"
-          ).bind(userId).run();
-
-          throw error;
-        }
+            phone || null,
+            email || null,
+            email || null,
+            phone || null,
+            phone || null
+          )
+        );
       }
+
+      // Execute database transaction
+      await env.DB.batch(statements);
 
       return json({
         success: true,
-        message: role === "customer"
-          ? "Customer registration successful"
-          : "Retailer registration submitted for approval",
-        user: {
-          id: userId,
-          name,
-          email,
-          phone,
-          role,
-          status: "active"
-        },
-        approval_status: role === "retailer"
-          ? "pending"
-          : null
+        message: isRetailer
+          ? "Retailer registration submitted. Admin approval pending."
+          : "Customer registration successful.",
+        role,
+        status
       }, 201);
     }
 
+    // 5. UNKNOWN API
     return json({
       success: false,
       message: "API route not found"
@@ -275,11 +324,19 @@ export async function onRequest(context) {
 
   } catch (error) {
 
+    const message = String(error?.message || "");
+
+    if (message.includes("UNIQUE constraint failed")) {
+      return json({
+        success: false,
+        message: "Email or phone number already registered"
+      }, 409);
+    }
+
     return json({
       success: false,
       message: "Server error",
       error: "Request could not be completed"
     }, 500);
-
   }
 }
